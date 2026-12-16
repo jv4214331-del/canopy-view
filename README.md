@@ -24,3 +24,7 @@ Los umbrales son ilustrativos: no son instrucciones para controlar equipos ni di
 ## Licencia
 
 [MIT](LICENSE)
+
+## Resumen por variable
+
+El tablero calcula mínimo, media aritmética y máximo al importar. Cada lectura pesa lo mismo, sin interpolar pausas. El deslizador anuncia fecha UTC, variable y valor. Si eliges otra fuente mientras se lee un archivo, prevalece la última selección.

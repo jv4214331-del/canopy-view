@@ -15,6 +15,8 @@ b{display:block;font-size:clamp(20px,4vw,32px);font-weight:500;margin-top:8px}
 [aria-pressed=true]{background:#c3fa88;color:#102317}article{background:#132625;border-radius:20px;margin:16px 0;padding:16px}
 canvas{width:100%;height:250px;display:block}input[type=range]{width:100%;accent-color:#c3fa88}
 footer{font-size:14px}output{color:#c3fa88}#error{color:#ffb09c}
+#name{overflow-wrap:anywhere}
+#summary{font-size:14px;margin:8px 0 0;color:#c3fa88}
 </style>
 <main>
 <header><strong><i></i>Canopy View</strong><nav><button id="demo">Demo</button><label>Abrir JSON<input type="file" accept=".json" id="file"></label></nav></header>
@@ -22,13 +24,31 @@ footer{font-size:14px}output{color:#c3fa88}#error{color:#ffb09c}
 <section aria-label="Variable"></section>
 <article><footer><small id="unit"></small><output id="stamp"></output></footer>
 <canvas aria-label="Serie temporal, usa el deslizador para consultar valores"></canvas>
-<input type="range" min="0" aria-label="Lectura seleccionada" id="cursor"></article>
+<input type="range" min="0" aria-label="Lectura seleccionada" id="cursor"><p id="summary" aria-live="polite"></p></article>
 <footer><span id="gaps"></span><span>Procesamiento local · UTC</span></footer>
 </main>
 <script>
 const $=s=>document.querySelector(s), slider=$('#cursor'), canvas=$('canvas');
 const labels={ph:'pH',ec:'CE · mS/cm',temp:'Agua · °C'};
-let rows=[], key='ph';
+const GAP_SECONDS = 450;
+let rows = [], key = 'ph', stats, revision = 0;
+
+function summarize(data) {
+  const result = {};
+  for (const metric of Object.keys(labels)) {
+    let low = Infinity, high = -Infinity, mean = 0;
+    for (const [i, row] of data.entries()) {
+      const value = row[metric];
+      low = Math.min(low, value);
+      high = Math.max(high, value);
+      mean += (value - mean) / (i + 1);
+    }
+    if (!Number.isFinite(high - low) || !Number.isFinite(mean))
+      throw Error('Rango numérico excesivo.');
+    result[metric] = {low, high, mean};
+  }
+  return result;
+}
 for(const field in labels){
   const button=document.createElement('button');
   button.id=field; button.append(labels[field],document.createElement('b'));
@@ -37,15 +57,20 @@ for(const field in labels){
 }
 const clock=t=>new Date(t*1000).toISOString().slice(11,16);
 const date=t=>new Date(t*1000).toISOString().slice(0,10);
-function load(data,title){
+function validate(data){
   if(!Array.isArray(data)||!data.length||data.length>50000||data.some((r,i)=>
      !r||!Number.isInteger(r.time)||r.time<0||r.time>253402300799||
      (i&&r.time<=data[i-1].time)||Object.keys(labels).some(k=>!Number.isFinite(r[k]))||
      r.ph<0||r.ph>14||r.ec<0)) throw Error('Revisa el formato, los valores y el orden de las lecturas.');
+}
+
+function load(data, title) {
+  validate(data);
+  stats = summarize(data);
   rows=data; slider.max=rows.length-1; slider.value=slider.max;
   $('#name').textContent=title; $('#error').textContent='';
   $('#info').textContent=rows.length+' lecturas · '+date(rows[0].time)+' '+clock(rows[0].time)+' — '+date(rows.at(-1).time)+' '+clock(rows.at(-1).time);
-  $('#gaps').textContent='Pausas de más de 7.5 min: '+rows.filter((r,i)=>i&&r.time-rows[i-1].time>450).length;
+  $('#gaps').textContent='Pausas de más de 7.5 min: '+rows.filter((r,i)=>i&&r.time-rows[i-1].time>GAP_SECONDS).length;
   draw();
 }
 function draw(){
@@ -56,10 +81,19 @@ function draw(){
   }
   $('#unit').textContent=labels[key];
   $('#stamp').textContent=date(point.time)+' · '+clock(point.time);
+  const {low, high, mean} = stats[key];
+  $('#summary').textContent = 'Mín. ' + low.toFixed(2) + '  ·  Media ' +
+    mean.toFixed(2) + '  ·  Máx. ' + high.toFixed(2);
+  slider.setAttribute('aria-valuetext', $('#stamp').textContent + ' UTC, ' +
+    labels[key] + ': ' + point[key]);
+  drawChart(point, low, high);
+}
+
+function drawChart(point, lo, hi) {
   const w=canvas.clientWidth,h=canvas.clientHeight,d=devicePixelRatio;
   canvas.width=w*d;canvas.height=h*d;
   const c=canvas.getContext('2d'); c.scale(d,d);c.font='12px monospace';
-  const values=rows.map(r=>r[key]),lo=Math.min(...values),hi=Math.max(...values);
+
   const pad=Math.max((hi-lo)*.1,.05), min=lo-pad,max=hi+pad;
   const x=r=>54+(w-68)*(r.time-rows[0].time)/(rows.at(-1).time-rows[0].time||1);
   const y=r=>18+(h-40)*(max-r[key])/(max-min);
@@ -70,7 +104,7 @@ function draw(){
   }
   c.beginPath();
   rows.forEach((r,i)=>{
-    if(!i||r.time-rows[i-1].time>450)c.moveTo(x(r),y(r));
+    if(!i||r.time-rows[i-1].time>GAP_SECONDS)c.moveTo(x(r),y(r));
     else c.lineTo(x(r),y(r));
   });
   c.lineWidth=2.5;c.strokeStyle='#c3fa88';c.stroke();
@@ -81,14 +115,18 @@ function draw(){
 }
 $('#file').onchange=async e=>{
   const f=e.target.files[0]; if(!f)return;
+  const request = ++revision;
+  e.target.value = '';
   try{
     if(f.size>5000000)throw Error('Máximo 5 MB');
-    load(JSON.parse(await f.text()),f.name);
-  }catch(err){$('#error').textContent='No se importó el archivo. '+(err instanceof SyntaxError?'JSON inválido':err.message)}
-  e.target.value='';
+    const raw = await f.text();
+    if (request !== revision) return;
+    load(JSON.parse(raw),f.name);
+  }catch(err){if (request !== revision) return; $('#error').textContent='No se importó el archivo. '+(err instanceof SyntaxError?'JSON inválido':err.message)}
+
 };
 slider.oninput=draw;window.onresize=draw;
-$('#demo').onclick=()=>load([
+const demoRows = [
   {"time": 1797429600, "ph": 6.1, "ec": 1.72, "temp": 21.0},
   {"time": 1797429900, "ph": 6.13, "ec": 1.72, "temp": 21.1},
   {"time": 1797430200, "ph": 6.15, "ec": 1.72, "temp": 21.2},
@@ -158,6 +196,7 @@ $('#demo').onclick=()=>load([
   {"time": 1797450600, "ph": 6.23, "ec": 1.51, "temp": 19.1},
   {"time": 1797450900, "ph": 6.23, "ec": 1.5, "temp": 19.1}
 ]
-,'Invernadero · Demo simulada');
+;
+$('#demo').onclick = () => { revision++; load(demoRows, 'Invernadero · Demo simulada'); };
 $('#demo').click();
 </script></html>

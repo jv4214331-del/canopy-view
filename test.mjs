@@ -28,4 +28,15 @@ assert.equal(select('#name').textContent,'export.json');
 await open('[]');
 assert.ok(select('#error').textContent);
 assert.equal(select('#name').textContent,'export.json');
+
+await open(JSON.stringify([{time:1, ph:6, ec:1, temp:21},{time:2, ph:7, ec:2, temp:22}]));
+assert.equal(select('#summary').textContent,'Mín. 1.00  ·  Media 1.50  ·  Máx. 2.00');
+assert.ok(select('#cursor')['aria-valuetext'].includes('UTC'));
+let finish;
+const pending = open(new Promise(resolve => { finish = resolve; }));
+select('#demo').click();
+finish('[]');
+await pending;
+assert.equal(select('#error').textContent,'');
+assert.equal(select('#name').textContent,'Invernadero · Demo simulada');
 console.log('Dashboard logic OK');
